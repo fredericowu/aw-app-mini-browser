@@ -175,6 +175,7 @@ VIEWER_SHELL = """<!DOCTYPE html>
   try { proxyOn = localStorage.getItem(PROXY_KEY) !== '0'; } catch (e) {}
   var pendingMode = null;
   var needsProxyLoad = false;
+  var engineError = null;
 
   function normalize(raw){
     var t = (raw || '').trim();
@@ -207,11 +208,14 @@ VIEWER_SHELL = """<!DOCTYPE html>
     if (proxyOn){
       frame.setAttribute('allow', 'camera');
       frame.removeAttribute('referrerpolicy');
+      frame.removeAttribute('sandbox');
     } else {
       // Direct mode is a third-party context: no camera delegation and no
       // referrer leaking this workspace's URL.
       frame.removeAttribute('allow');
       frame.setAttribute('referrerpolicy', 'no-referrer');
+      // No allow-top-navigation: a framed site cannot navigate this window.
+      frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-same-origin allow-popups-to-escape-sandbox');
     }
     devPanel.classList.toggle('off', !proxyOn);
     updateStrip();
@@ -221,6 +225,7 @@ VIEWER_SHELL = """<!DOCTYPE html>
     var cur = history[index];
     if (!cur) return;
     if (proxyOn && !engineReady){
+      if (engineError){ needsProxyLoad = false; status.textContent = engineError; return; }
       needsProxyLoad = true;
       status.textContent = 'Engine still starting…';
       return;
@@ -266,7 +271,7 @@ VIEWER_SHELL = """<!DOCTYPE html>
   }
 
   function navigate(url, push){
-    if (proxyOn && !engineReady){ status.textContent = 'Engine still starting…'; return; }
+    if (proxyOn && !engineReady){ status.textContent = engineError || 'Engine still starting…'; return; }
     urlBar.value = url;
     status.textContent = 'Loading ' + url + (proxyOn ? '' : ' (direct)') + '...';
     frame.src = frameUrl(url);
@@ -486,7 +491,9 @@ VIEWER_SHELL = """<!DOCTYPE html>
   // starts intercepting is a documented race condition.
   async function startEngine(){
     if (!navigator.serviceWorker){
-      if (proxyOn) status.textContent = 'Service workers unavailable (needs HTTPS or localhost) — navigation disabled.';
+      engineError = 'Service workers unavailable (needs HTTPS or localhost) — navigation disabled.';
+      needsProxyLoad = false;
+      if (proxyOn) status.textContent = engineError;
       return;
     }
     try {
@@ -518,7 +525,9 @@ VIEWER_SHELL = """<!DOCTYPE html>
         else if (!history.length) navigate(HOME);
       }
     } catch (e) {
-      if (proxyOn) status.textContent = 'Engine failed to start: ' + (e && e.message ? e.message : e);
+      engineError = 'Engine failed to start: ' + (e && e.message ? e.message : e);
+      needsProxyLoad = false;
+      if (proxyOn) status.textContent = engineError;
     }
   }
 
