@@ -58,6 +58,7 @@ but it's a real licensing fact worth knowing, not just a technical one.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -109,10 +110,18 @@ def build_routes(home_url: str, config: dict | None = None) -> FastAPI:
 
         auth_header = request.headers.get("authorization", "")
         token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else request.cookies.get(COOKIE_NAME, "")
-        if not token or not decode_identity_jwt(token):
+        claims = decode_identity_jwt(token) if token else None
+        if not claims:
             raise HTTPException(401, "unauthorized")
 
-        html = VIEWER_SHELL.replace("__HOME_URL__", home_url).replace("__IDENTITY_TOKEN__", token)
+        # Keys the client-side Proxy on/off preference per workspace user
+        # without putting the raw subject into page source or localStorage.
+        user_key = hashlib.sha256(str(claims.get("sub", "")).encode()).hexdigest()[:16]
+        html = (
+            VIEWER_SHELL.replace("__HOME_URL__", home_url)
+            .replace("__IDENTITY_TOKEN__", token)
+            .replace("__USER_KEY__", user_key)
+        )
         return HTMLResponse(content=html)
 
     @api.get("/track-nav")
@@ -223,6 +232,8 @@ def build_routes(home_url: str, config: dict | None = None) -> FastAPI:
             return JSONResponse(status_code=502, content={"ok": False, "error": raw.get("error") or "devctl relay failed"})
         inner = raw.get("result") if isinstance(raw.get("result"), dict) else {}
         if "error" in inner:
+            if inner.get("code") == "proxy_off":
+                return JSONResponse(status_code=409, content={"ok": False, "code": "proxy_off", "error": inner["error"]})
             return JSONResponse(status_code=502, content={"ok": False, "error": inner["error"]})
         return JSONResponse(content={"ok": True, "result": inner.get("result")})
 

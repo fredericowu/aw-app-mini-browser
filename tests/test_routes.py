@@ -66,6 +66,22 @@ def test_view_shell_renders(client):
     assert FAKE_TOKEN in resp.text
 
 
+def test_view_shell_has_proxy_toggle_and_user_key(client):
+    import hashlib
+
+    text = client.get("/view", cookies={"aw_id_jwt": FAKE_TOKEN}).text
+    assert 'id="proxy-toggle"' in text
+    assert 'aria-pressed="true"' in text
+    assert '#proxy-toggle[aria-pressed="true"] { background: #facc15; color: #1e1f22; }' in text
+    # toggle sits between Go and Dev
+    assert text.index('id="go"') < text.index('id="proxy-toggle"') < text.index('id="dev-toggle"')
+    assert "__USER_KEY__" not in text
+    assert 'var USER_KEY = "%s"' % hashlib.sha256(b"test-user").hexdigest()[:16] in text
+    assert "test-user" not in text
+    for needle in ("function frameUrl", "proxy_off", "no-referrer", "Retry with Proxy on", "confirm-switch"):
+        assert needle in text
+
+
 def test_view_requires_identity(client):
     resp = client.get("/view")
     assert resp.status_code == 401
@@ -475,6 +491,17 @@ def test_pilot_status_success(client, monkeypatch):
     resp = client.get("/pilot/status")
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "result": {"url": "https://example.com", "status": "Ready", "engineReady": True}}
+
+
+def test_pilot_proxy_off_maps_to_409(client, monkeypatch):
+    _fake_devctl_eval({
+        "ok": True,
+        "result": {"type": "mb-pilot-result", "id": "x", "error": "Proxy is off", "code": "proxy_off"},
+    }, monkeypatch)
+
+    resp = client.post("/pilot/eval", json={"js": "1"})
+    assert resp.status_code == 409
+    assert resp.json() == {"ok": False, "code": "proxy_off", "error": "Proxy is off"}
 
 
 def test_pilot_navigate_requires_url(client):

@@ -162,7 +162,7 @@ async def minibrowser_status() -> dict:
     """Playwright-style pilot of a REAL, already-open Mini Browser window
     (via devctl's tab relay — NOT the CDP-piloted aw-app-browser the
     browser_* tools above use). Returns the target HTTP route for
-    fetching {url, status, engineReady} of that live window; 502 there
+    fetching {url, status, engineReady, proxy} of that live window; 502 there
     means no Mini Browser window is currently open in a connected tab.
     """
     return {"http_route": "GET /api/apps/mini-browser/pilot/status", "note": _PILOT_NOTE}
@@ -173,6 +173,8 @@ async def minibrowser_navigate(url: str) -> dict:
     """Navigate a REAL, already-open Mini Browser window to `url` (via
     devctl's tab relay). The window must already be open in a connected
     tab — this cannot open it for you. Fetch the target route to act.
+    Needs the window's Proxy toggle ON; with it off the route returns 409
+    code "proxy_off".
     """
     return {
         "http_route": "POST /api/apps/mini-browser/pilot/navigate",
@@ -185,7 +187,7 @@ async def minibrowser_navigate(url: str) -> dict:
 async def minibrowser_eval(js: str) -> dict:
     """Run JS inside the page currently loaded in a REAL, already-open
     Mini Browser window's iframe (the proxied site itself, not the
-    toolbar) and return its value.
+    toolbar) and return its value. Needs Proxy ON (409 "proxy_off" otherwise).
     """
     return {
         "http_route": "POST /api/apps/mini-browser/pilot/eval",
@@ -197,7 +199,7 @@ async def minibrowser_eval(js: str) -> dict:
 @mcp.tool()
 async def minibrowser_click(x: float, y: float) -> dict:
     """Click at CSS-pixel coordinates within a REAL, already-open Mini
-    Browser window's currently loaded page.
+    Browser window's currently loaded page. Needs Proxy ON (409 "proxy_off").
     """
     return {
         "http_route": "POST /api/apps/mini-browser/pilot/click",
@@ -209,7 +211,8 @@ async def minibrowser_click(x: float, y: float) -> dict:
 @mcp.tool()
 async def minibrowser_type(text: str) -> dict:
     """Type into whatever's focused (click a field first) in a REAL,
-    already-open Mini Browser window's currently loaded page.
+    already-open Mini Browser window's currently loaded page. Needs Proxy ON
+    (409 "proxy_off" otherwise).
     """
     return {
         "http_route": "POST /api/apps/mini-browser/pilot/type",
