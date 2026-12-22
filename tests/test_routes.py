@@ -82,6 +82,46 @@ def test_view_shell_has_proxy_toggle_and_user_key(client):
         assert needle in text
 
 
+def test_view_toggle_state_machine_executes(client, tmp_path):
+    """Run the real /view script against a DOM stub (node), not substrings."""
+    import json
+    import pathlib
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    page = tmp_path / "view.html"
+    page.write_text(client.get("/view", cookies={"aw_id_jwt": FAKE_TOKEN}).text)
+    harness = pathlib.Path(__file__).parent / "viewer_harness.js"
+    proc = subprocess.run([node, str(harness), str(page)], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["default_on"] == {"pressed": "true", "sandbox": None}
+    assert out["confirm_shown"] is True
+    assert out["cancel"] == {"pressed": "true", "src_same": True, "confirm_hidden": True}
+    # OFF: raw URL, no-referrer, sandboxed without top navigation, persisted
+    assert out["off"]["pressed"] == "false"
+    assert out["off"]["src"] == "https://example.com"
+    assert out["off"]["referrer"] == "no-referrer"
+    assert out["off"]["allow"] is None
+    assert "allow-scripts" in out["off"]["sandbox"]
+    assert out["off_sandbox_has_top_nav"] is False
+    assert out["off"]["stored"] == "0"
+    # back ON: proxied URL, sandbox removed
+    assert out["on_again"]["src"].startswith("https://x.test/uv/service/ENC(")
+    assert out["on_again"]["sandbox"] is None
+    assert out["persisted_off"]["pressed"] == "false"
+    assert out["persisted_off"]["src"] == "https://example.com"
+    # engine failure / no SW: failure is shown, no stuck "starting"
+    assert out["engine_fail"]["status"].startswith("Engine failed to start")
+    assert out["engine_none"]["status"].startswith("Service workers unavailable")
+    assert not out["engine_fail"]["src_changed_to_proxy"]
+    assert not out["engine_none"]["src_changed_to_proxy"]
+
+
 def test_view_requires_identity(client):
     resp = client.get("/view")
     assert resp.status_code == 401
