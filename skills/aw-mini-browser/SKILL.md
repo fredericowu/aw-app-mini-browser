@@ -104,6 +104,21 @@ never settling) despite `getRegistration()` already showing
 registration object's own `installing`/`waiting` → `statechange` →
 `"activated"` transition (or does nothing if `.active` is already set).
 
+**Proxy toggle**: a "Proxy" button between Go and Dev
+(`aria-pressed`; yellow = ON, neutral = OFF; default ON). ON = the path
+described above. OFF = `frame.src` is the raw URL, loaded directly by the
+user's browser: no Bare Server hop, normal browser cookie rules
+(`share_browser_cookies` is ignored, nothing is transferred on switch), and
+sites that send `X-Frame-Options`/CSP `frame-ancestors` may refuse to
+render. The choice is client-only, stored in localStorage keyed by
+`sha256(sub)[:16]` (server-injected as `__USER_KEY__`), so it is per
+workspace user and other open windows are not changed. Switching with a URL
+loaded shows an inline Switch/Cancel strip (no `window.confirm`: the sandbox
+has no `allow-modals`), then reloads that URL in the new mode. OFF shows a
+permanent hint with "Retry with Proxy on", drops `allow="camera"`, sets
+`referrerpolicy="no-referrer"`, and the Dev panel shows a "needs Proxy on"
+notice. The engine still starts in OFF so switching back is instant.
+
 **Dev panel**: a "Dev" button next to Go opens a slide-out side panel with
 two tabs — **Requests** (every proxied request/response, from the SW's
 `request`/`response` events relayed via `postMessage`) and **Console**
@@ -265,6 +280,11 @@ docstring), so `minibrowser_*` tools just confirm the target and point at
 `POST /api/apps/mini-browser/pilot/{navigate,eval,click,type}` /
 `GET .../pilot/status` for the agent to call directly with its own
 `X-Api-Key`.
+
+**Proxy OFF**: `pilot/status` reports `proxy: true|false`. With the window's
+Proxy toggle off, `pilot/navigate|eval|click|type` fail with HTTP **409**
+`{"ok": false, "code": "proxy_off", "error": ...}` (the direct page is
+cross-origin and unreachable). Ask the user to turn Proxy on, then retry.
 
 ## Why this exists instead of just using Playwright
 

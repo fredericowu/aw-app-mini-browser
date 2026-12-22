@@ -25,6 +25,11 @@ Mini Browser adds a lightweight web browser window to an AW Workspace. It is des
   this app's own Bare Server v3), not a header-stripping fetch — real
   navigation, real cookies, correct CSS on JS-heavy sites. A "Dev" button
   next to Go opens a Requests/Console side panel.
+- A yellow **Proxy** toggle between Go and Dev (on by default) chooses the
+  path: on = through the proxy above, off = the iframe loads the URL
+  directly from the user's browser (no backend hop). Remembered per
+  workspace user. In off mode the Dev panel and the `minibrowser_*` pilot
+  need Proxy on (pilot calls return HTTP 409 `code: "proxy_off"`).
 - A third tool set, `minibrowser_status`/`_navigate`/`_eval`/`_click`/`_type`,
   is Playwright-style remote control of a REAL, already-open Mini Browser
   window in the user's own browser tab (via `devctl`'s tab relay) — not a

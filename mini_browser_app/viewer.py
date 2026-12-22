@@ -2,7 +2,13 @@
 ``/api/apps/mini-browser`` by ``routes.py``). ``__HOME_URL__`` is
 substituted with the app's configured ``home_url``, and
 ``__IDENTITY_TOKEN__`` with the caller's own raw identity JWT (extracted
-and re-verified by ``routes.py::view()``), before serving.
+and re-verified by ``routes.py::view()``), and ``__USER_KEY__`` with
+``sha256(sub)[:16]`` (keys the per-user Proxy on/off preference in
+localStorage), before serving.
+
+The toolbar's "Proxy" toggle is client-only: ON (default) loads pages
+through Ultraviolet + the Bare Server; OFF sets ``frame.src`` to the raw
+URL, straight from the user's browser (no backend hop).
 
 This app's ``auth_required`` config MUST be ``false`` for this route to
 be reachable at all under this design — ``view()`` enforces auth itself
@@ -44,10 +50,22 @@ VIEWER_SHELL = """<!DOCTYPE html>
   .icon-btn.active { background: #5865f2; }
   .url-row { flex: 1; display: flex; align-items: center; gap: 8px; }
   #go { width: auto; padding: 0 14px; }
-  #dev-toggle { width: auto; padding: 0 12px; font-size: 12px; font-weight: 600; }
+  #dev-toggle, #proxy-toggle { width: auto; padding: 0 12px; font-size: 12px; font-weight: 600; }
+  #proxy-toggle[aria-pressed="true"] { background: #facc15; color: #1e1f22; }
+  #proxy-toggle[aria-pressed="true"]:hover { background: #eab308; }
   #url-bar { flex: 1; height: 32px; border-radius: 16px; border: 1px solid #444; background: #1e1f22; color: #e3e5e8; padding: 0 14px; font-size: 14px; outline: none; }
   #url-bar:focus { border-color: #5865f2; }
   #status { font-size: 12px; color: #9aa0a6; padding: 4px 14px; min-height: 18px; background: #232428; }
+  #strip { display: none; font-size: 12px; color: #e3e5e8; padding: 6px 14px; background: #2b2d31; border-bottom: 1px solid #1a1b1e; }
+  #strip.open { display: block; }
+  #strip .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 0; }
+  #strip button { background: #3a3d42; color: #e3e5e8; border: none; border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+  #strip button:hover { background: #47494f; }
+  #strip button.primary { background: #facc15; color: #1e1f22; }
+  #strip [hidden] { display: none; }
+  #dp-off { display: none; padding: 14px; font-size: 12px; color: #9aa0a6; }
+  #devpanel.off #dp-off { display: block; }
+  #devpanel.off .dp-tabs, #devpanel.off .dp-clear, #devpanel.off .dp-body { display: none; }
   .frame-wrap { flex: 1; background: #fff; }
   #frame { width: 100%; height: 100%; border: 0; display: block; }
   #devpanel { width: 380px; flex-shrink: 0; background: #202124; border-left: 1px solid #1a1b1e; display: none; flex-direction: column; color: #e3e5e8; }
@@ -81,14 +99,27 @@ VIEWER_SHELL = """<!DOCTYPE html>
       <div class="url-row">
         <input id="url-bar" type="text" spellcheck="false" autocomplete="off" placeholder="Type a URL...">
         <button id="go" type="button" class="icon-btn">Go</button>
+        <button id="proxy-toggle" type="button" class="icon-btn" aria-pressed="true" title="Proxy on: pages load through the workspace backend proxy. Click to load pages directly from your browser instead.">Proxy</button>
         <button id="dev-toggle" type="button" class="icon-btn" title="Dev panel">Dev</button>
       </div>
     </div>
     <div id="status">Starting engine…</div>
+    <div id="strip">
+      <div class="row" id="confirm" hidden>
+        <span id="confirm-text"></span>
+        <button id="confirm-switch" type="button" class="primary">Switch</button>
+        <button id="confirm-cancel" type="button">Cancel</button>
+      </div>
+      <div class="row" id="direct-hint" hidden>
+        <span>Direct mode: pages load straight from your browser, with no proxy. Some sites block being shown inside another page; if the frame below is blank or shows an error, try again with the proxy.</span>
+        <button id="hint-retry" type="button">Retry with Proxy on</button>
+      </div>
+    </div>
     <div class="frame-wrap"><iframe id="frame" title="Mini Browser Frame" allow="camera"></iframe></div>
   </div>
   <div id="dp-resize" title="Drag to resize"></div>
   <div id="devpanel">
+    <div id="dp-off">Requests and Console need Proxy on. Turn Proxy on to see them.</div>
     <div class="dp-tabs">
       <div class="dp-tab active" data-pane="requests">Requests</div>
       <div class="dp-tab" data-pane="console">Console</div>
@@ -112,6 +143,7 @@ VIEWER_SHELL = """<!DOCTYPE html>
   // server-side (bare_server.py) as a URL path segment instead of a
   // cookie/header, since that's the one thing this app controls.
   var IDENTITY_TOKEN = "__IDENTITY_TOKEN__";
+  var USER_KEY = "__USER_KEY__";
   var frame = document.getElementById('frame');
   var urlBar = document.getElementById('url-bar');
   var status = document.getElementById('status');
@@ -125,10 +157,24 @@ VIEWER_SHELL = """<!DOCTYPE html>
   var dpResize = document.getElementById('dp-resize');
   var paneRequests = document.getElementById('pane-requests');
   var paneConsole = document.getElementById('pane-console');
+  var proxyToggle = document.getElementById('proxy-toggle');
+  var strip = document.getElementById('strip');
+  var confirmRow = document.getElementById('confirm');
+  var confirmText = document.getElementById('confirm-text');
+  var directHint = document.getElementById('direct-hint');
 
   var history = [];
   var index = -1;
   var engineReady = false;
+
+  // Proxy on/off: per-user preference (localStorage keyed by a server-
+  // injected hash of the identity sub), default ON. Read once at load, so
+  // other open windows are never changed by a toggle here.
+  var PROXY_KEY = 'aw-mini-browser-proxy:' + USER_KEY;
+  var proxyOn = true;
+  try { proxyOn = localStorage.getItem(PROXY_KEY) !== '0'; } catch (e) {}
+  var pendingMode = null;
+  var needsProxyLoad = false;
 
   function normalize(raw){
     var t = (raw || '').trim();
@@ -142,17 +188,89 @@ VIEWER_SHELL = """<!DOCTYPE html>
     return location.origin + __uv$config.prefix + __uv$config.encodeUrl(url);
   }
 
+  // The one place that decides what frame.src gets.
+  function frameUrl(url){
+    return proxyOn ? proxiedUrl(url) : url;
+  }
+
+  function updateStrip(){
+    directHint.hidden = proxyOn;
+    confirmRow.hidden = pendingMode === null;
+    strip.classList.toggle('open', !proxyOn || pendingMode !== null);
+  }
+
+  function applyModeUi(){
+    proxyToggle.setAttribute('aria-pressed', proxyOn ? 'true' : 'false');
+    proxyToggle.title = proxyOn
+      ? 'Proxy on: pages load through the workspace backend proxy. Click to load pages directly from your browser instead.'
+      : 'Proxy off: pages load directly from your browser, no backend hop. Click to use the proxy again.';
+    if (proxyOn){
+      frame.setAttribute('allow', 'camera');
+      frame.removeAttribute('referrerpolicy');
+    } else {
+      // Direct mode is a third-party context: no camera delegation and no
+      // referrer leaking this workspace's URL.
+      frame.removeAttribute('allow');
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+    }
+    devPanel.classList.toggle('off', !proxyOn);
+    updateStrip();
+  }
+
+  function loadCurrent(){
+    var cur = history[index];
+    if (!cur) return;
+    if (proxyOn && !engineReady){
+      needsProxyLoad = true;
+      status.textContent = 'Engine still starting…';
+      return;
+    }
+    status.textContent = 'Reloading...';
+    frame.src = 'about:blank';
+    setTimeout(function(){ frame.src = frameUrl(cur); }, 30);
+  }
+
+  function setMode(on){
+    proxyOn = on;
+    pendingMode = null;
+    try { localStorage.setItem(PROXY_KEY, on ? '1' : '0'); } catch (e) {}
+    // Never show output captured under the other mode as if it were live.
+    paneRequests.innerHTML = '';
+    paneConsole.innerHTML = '';
+    applyModeUi();
+    loadCurrent();
+  }
+
+  function requestMode(on){
+    if (on === proxyOn){ pendingMode = null; updateStrip(); return; }
+    if (!history[index]){ setMode(on); return; }
+    pendingMode = on;
+    confirmText.textContent = (on ? 'Switch to Proxy on' : 'Switch to Proxy off (direct)') +
+      '? The current page will reload and any unsaved page state may be lost.';
+    updateStrip();
+  }
+
+  proxyToggle.addEventListener('click', function(){ requestMode(!proxyOn); });
+  document.getElementById('confirm-switch').addEventListener('click', function(){
+    if (pendingMode !== null) setMode(pendingMode);
+  });
+  document.getElementById('confirm-cancel').addEventListener('click', function(){
+    pendingMode = null;
+    updateStrip();
+  });
+  document.getElementById('hint-retry').addEventListener('click', function(){ requestMode(true); });
+
   function updateButtons(){
     back.disabled = index <= 0;
     fwd.disabled = index >= history.length - 1;
   }
 
   function navigate(url, push){
-    if (!engineReady){ status.textContent = 'Engine still starting…'; return; }
+    if (proxyOn && !engineReady){ status.textContent = 'Engine still starting…'; return; }
     urlBar.value = url;
-    status.textContent = 'Loading ' + url + '...';
-    frame.src = proxiedUrl(url);
-    fetch('track-nav?url=' + encodeURIComponent(url)).catch(function(){});
+    status.textContent = 'Loading ' + url + (proxyOn ? '' : ' (direct)') + '...';
+    frame.src = frameUrl(url);
+    if (proxyOn) fetch('track-nav?url=' + encodeURIComponent(url)).catch(function(){});
     if (push !== false){
       history = history.slice(0, index + 1);
       history.push(url);
@@ -167,7 +285,8 @@ VIEWER_SHELL = """<!DOCTYPE html>
   }
 
   frame.addEventListener('load', function(){
-    status.textContent = 'Ready — ' + (history[index] || '');
+    if (frame.getAttribute('src') === 'about:blank') return;
+    status.textContent = (proxyOn ? 'Ready — ' : 'Ready (direct) — ') + (history[index] || '');
   });
 
   go.addEventListener('click', goFromInput);
@@ -180,13 +299,7 @@ VIEWER_SHELL = """<!DOCTYPE html>
   fwd.addEventListener('click', function(){
     if (index < history.length - 1){ index += 1; navigate(history[index], false); }
   });
-  reload.addEventListener('click', function(){
-    var cur = history[index];
-    if (!cur) return;
-    status.textContent = 'Reloading...';
-    frame.src = 'about:blank';
-    setTimeout(function(){ frame.src = proxiedUrl(cur); }, 30);
-  });
+  reload.addEventListener('click', loadCurrent);
   home.addEventListener('click', function(){ navigate(HOME); });
 
   // --- Dev panel -----------------------------------------------------
@@ -268,6 +381,9 @@ VIEWER_SHELL = """<!DOCTYPE html>
   }
 
   function onSWMessage(event){
+    // sw.js broadcasts to every client of the shared worker, including
+    // other windows; in direct mode none of it belongs to this frame.
+    if (!proxyOn) return;
     var d = event.data || {};
     if (d.type === 'uv-request'){
       addRow(paneRequests, '<span class="m">' + escapeHtml(d.method) + '</span>' + escapeHtml(d.url));
@@ -292,7 +408,14 @@ VIEWER_SHELL = """<!DOCTYPE html>
   var PARENT_ORIGIN = location.origin.replace('://api.', '://');
 
   function pilotStatus(){
-    return { url: history[index] || null, status: status.textContent, engineReady: engineReady };
+    return { url: history[index] || null, status: status.textContent, engineReady: engineReady, proxy: proxyOn };
+  }
+
+  function requireProxy(){
+    if (proxyOn) return;
+    var err = new Error('Proxy is off in this Mini Browser window. Pilot actions need Proxy on: ask the user to turn Proxy on.');
+    err.code = 'proxy_off';
+    throw err;
   }
 
   function pilotEval(js){
@@ -332,6 +455,7 @@ VIEWER_SHELL = """<!DOCTYPE html>
   }
 
   async function handlePilotCommand(msg){
+    if (msg.cmd !== 'status') requireProxy();
     switch (msg.cmd){
       case 'status': return pilotStatus();
       case 'navigate':
@@ -352,7 +476,7 @@ VIEWER_SHELL = """<!DOCTYPE html>
     handlePilotCommand(msg).then(function(result){
       e.source.postMessage({ type: 'mb-pilot-result', id: msg.id, result: result }, e.origin);
     }).catch(function(err){
-      e.source.postMessage({ type: 'mb-pilot-result', id: msg.id, error: String((err && err.message) || err) }, e.origin);
+      e.source.postMessage({ type: 'mb-pilot-result', id: msg.id, error: String((err && err.message) || err), code: (err && err.code) || undefined }, e.origin);
     });
   });
 
@@ -362,7 +486,7 @@ VIEWER_SHELL = """<!DOCTYPE html>
   // starts intercepting is a documented race condition.
   async function startEngine(){
     if (!navigator.serviceWorker){
-      status.textContent = 'Service workers unavailable (needs HTTPS or localhost) — navigation disabled.';
+      if (proxyOn) status.textContent = 'Service workers unavailable (needs HTTPS or localhost) — navigation disabled.';
       return;
     }
     try {
@@ -388,13 +512,20 @@ VIEWER_SHELL = """<!DOCTYPE html>
       ]);
 
       engineReady = true;
-      status.textContent = 'Ready';
-      navigate(HOME);
+      if (proxyOn){
+        status.textContent = 'Ready';
+        if (needsProxyLoad && history[index]){ needsProxyLoad = false; loadCurrent(); }
+        else if (!history.length) navigate(HOME);
+      }
     } catch (e) {
-      status.textContent = 'Engine failed to start: ' + (e && e.message ? e.message : e);
+      if (proxyOn) status.textContent = 'Engine failed to start: ' + (e && e.message ? e.message : e);
     }
   }
 
+  applyModeUi();
+  // Direct mode needs no engine: show HOME at once. The engine still starts
+  // so switching to Proxy on later is instant.
+  if (!proxyOn) navigate(HOME);
   startEngine();
 })();
 </script>
